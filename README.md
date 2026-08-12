@@ -46,8 +46,8 @@
 ## Install
 
 ```sh
-brew install --cask aboudjem/tap/sleepless
-/Applications/Sleepless.app/Contents/Resources/grant.sh   # one-time passwordless grant
+git clone https://github.com/zallennnn/Sleepless.git
+cd Sleepless && ./install.sh   # review the source first; asks before any privileged change
 ```
 
 | Other ways | |

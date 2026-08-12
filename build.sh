@@ -11,7 +11,7 @@
 #   ./build.sh --regen-icon         # re-render the .icns from make-icon.swift first
 #
 # It NEVER touches sudo, sleep settings, or the menu bar. Use install.sh for the
-# passwordless grant + login item.
+# passwordless grant; login-item state is managed by the app's native control.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -67,10 +67,10 @@ cp "$REPO/Info.plist" "$CONTENTS/Info.plist"
 cp "$BIN_TMP/$APP_NAME" "$CONTENTS/MacOS/$APP_NAME"
 cp "$ICNS" "$CONTENTS/Resources/$APP_NAME.icns"
 chmod +x "$CONTENTS/MacOS/$APP_NAME"
-# Ship the grant + uninstall scripts inside the bundle so Homebrew-cask users (who get
-# only the .app) can run the one-time passwordless grant and a clean uninstall.
-cp "$REPO/grant.sh" "$REPO/uninstall.sh" "$CONTENTS/Resources/"
-chmod +x "$CONTENTS/Resources/grant.sh" "$CONTENTS/Resources/uninstall.sh"
+# Ship only the uninstaller. Privilege-installation scripts intentionally remain outside
+# the user-writable app bundle and must be run from reviewed source in Terminal.
+cp "$REPO/uninstall.sh" "$CONTENTS/Resources/"
+chmod +x "$CONTENTS/Resources/uninstall.sh"
 rm -rf "$BIN_TMP"
 
 # 4. Ad-hoc sign (no Apple Developer ID needed; trust comes from building it yourself).

@@ -9,7 +9,7 @@
 //   READ (no root): pmset -g | grep -i SleepDisabled  (value 1 = ON; 0/absent = OFF)
 // The OFF/ON commands run passwordless via a tightly-scoped /etc/sudoers.d drop-in.
 // disablesleep is runtime-only and resets to 0 on reboot, and that reset is a
-// deliberate safety feature; the app does NOT auto re-arm.
+// deliberate safety feature; the app does NOT auto re-arm after a reboot.
 //
 // UI: clicking the menu-bar coffee cup opens a small native popover with an NSSwitch
 // toggle (the System-Settings control), a state caption, an auto-off timer, the
@@ -28,7 +28,8 @@
 //      launches reading the TRUE system state, so a login launch can never
 //      re-enable disablesleep on its own.
 //   3. Low-Power-Mode auto-off — on battery, if Low Power Mode is on, Sleepless
-//      turns itself off. Same shape as the battery floor, evaluated on the same tick.
+//      turns itself off. The battery floor also turns Sleepless off, then restores the
+//      previous awake state once the charge rises strictly above the configured floor.
 //
 // Build (mirrors Nexus.app): Command Line Tools `swiftc`, NO Xcode project.
 //   swiftc -O -parse-as-library -target arm64-apple-macos26.0 -framework AppKit \
@@ -160,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var batteryFloorPercent = floorDefault
     private var isOn = false
     private var userForcedOn = false   // user deliberately turned it on; honor over the Low Power Mode auto-off (the hard battery floor still wins)
+    private var batteryFloorAutoResumePending = false // only a battery-floor cutoff may turn Sleepless back on automatically
 
     // Auto-off timer (in-memory; dies on quit, never survives a reboot)
     private var autoOffMinutes = 0           // 0 = none (stay on until off), 60, or 120
@@ -370,15 +372,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // unobservable, state-proxy decision is what made earlier releases re-prompt spuriously.
     @discardableResult
     private func performToggle(wantOn: Bool) -> Bool {
-        var result = setDisableSleep(wantOn)
-        // Only a genuinely MISSING grant warrants the one-time native-auth setup. A successful
-        // sudo (.ok) — or any other failure — never re-prompts here.
+        // Any manual choice supersedes a pending automatic recovery. If the user turns it ON
+        // while still below the floor, the safety check below will immediately arm it again.
+        batteryFloorAutoResumePending = false
+        let result = setDisableSleep(wantOn)
+        // Only a genuinely missing grant warrants setup instructions. The GUI never launches
+        // permission-installation code itself.
         if wantOn, result == .grantMissing {
-            if installGrantViaAuth() { result = setDisableSleep(true) }
-            if result != .ok {
-                notify("Couldn't keep awake. The permission isn't set up yet.")
-                return true
-            }
+            showGrantInstructions()
+            return true
         }
         // A deliberate, successful turn-on wins over the Low Power Mode auto-off (hard floor still wins).
         userForcedOn = wantOn && result == .ok
@@ -387,41 +389,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    // Install the one-time scoped grant via a SINGLE native macOS authorization (the
-    // standard Touch ID / password sheet) — no Terminal. Runs the bundled, audited
-    // grant.sh as root through osascript's "with administrator privileges"; grant.sh is
-    // root-aware so it writes the sudoers drop-in directly with no inner sudo prompt.
-    // Returns true once the passwordless grant is in place; after that the app never asks again.
-    @discardableResult
-    private func installGrantViaAuth() -> Bool {
-        let intro = NSAlert()
-        intro.alertStyle = .informational
-        intro.messageText = "Enable keeping your Mac awake"
-        intro.informativeText = "Sleepless flips a protected macOS setting (pmset disablesleep), so it needs your permission once. macOS will ask you to authenticate (Touch ID or your password). After that the switch works instantly, with no more prompts."
-        intro.addButton(withTitle: "Enable")
-        intro.addButton(withTitle: "Not now")
+    // Privilege setup is deliberately never launched by the GUI. Executing a script from a
+    // user-writable app bundle as root creates an avoidable substitution/TOCTOU surface.
+    // The user must review and run grant.sh explicitly in Terminal.
+    private func showGrantInstructions() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "One-time permission required"
+        alert.informativeText = "For safety, Sleepless never runs bundled code as root. In Terminal, open the source folder you reviewed and run ./grant.sh, then try the switch again."
+        alert.addButton(withTitle: "OK")
         NSApp.activate(ignoringOtherApps: true)
-        guard intro.runModal() == .alertFirstButtonReturn else { return false }
-
-        guard let res = Bundle.main.resourcePath else { return false }
-        let grant = res + "/grant.sh"
-        // Pass the REAL user: under the native auth sheet grant.sh runs as root with
-        // SUDO_USER unset, so without this the grant would be written for "root" (useless).
-        let shellCmd = "SLEEPLESS_USER='\(NSUserName())' /bin/bash '\(grant)' --yes"
-        // escape for an AppleScript string literal, then run with one native auth sheet
-        let escaped = shellCmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let osa = "do shell script \"\(escaped)\" with administrator privileges"
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", osa]
-        proc.standardOutput = Pipe(); proc.standardError = Pipe()
-        do { try proc.run(); proc.waitUntilExit() }
-        catch { notify("Couldn't start the one-time setup."); return false }
-        if proc.terminationStatus == 0 { return true }   // grant.sh installed the rule successfully
-        if proc.terminationStatus != 128 {               // 128 = user cancelled the auth sheet
-            notify("Setup didn't complete. Try again, or run grant.sh from the app bundle.")
-        }
-        return false
+        alert.runModal()
     }
 
     // A brief, subtle pulse on the menu-bar glyph whenever the state (and thus the cup
@@ -473,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func keepAwakeTimerFired() {
+        batteryFloorAutoResumePending = false
         setDisableSleep(false)
         cancelKeepAwakeTimer()
         autoOffMinutes = 0
@@ -516,7 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func refresh() {
         let on = readSleepDisabled()
         applyUI(on: on)
-        if on { enforceSafetyNets() }
+        enforceSafetyNets()
     }
 
     private func applyUI(on: Bool) {
@@ -553,7 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func renderText() {
         floorValueLabel?.stringValue = "\(batteryFloorPercent)%"
         captionLabel?.stringValue = isOn
-            ? "Stays awake when the lid is closed. Turns off at \(batteryFloorPercent)% battery or in Low Power Mode."
+            ? "Stays awake when closed. Turns off at \(batteryFloorPercent)% and resumes above it."
             : "Sleeps normally when you close the lid."
     }
 
@@ -619,19 +598,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 String(data: errData, encoding: .utf8) ?? "")
     }
 
-    // MARK: - Battery + Low-Power-Mode safety nets (silent; no extra UI) — Feature 3
+    // MARK: - Battery + Low-Power-Mode safety nets — Feature 3
     private func enforceSafetyNets() {
         let (onBattery, discharging, percent) = batteryStatus()
+
+        // Only a previous battery-floor cutoff can arm automatic recovery. Resume once the
+        // charge is strictly above the configured floor, including while charging on AC.
+        // If Low Power Mode is active while discharging, wait so the two safety nets cannot
+        // repeatedly toggle Sleepless on and off on successive polls.
+        if batteryFloorAutoResumePending,
+           percent > batteryFloorPercent,
+           !(onBattery && discharging && ProcessInfo.processInfo.isLowPowerModeEnabled) {
+            if setDisableSleep(true) == .ok {
+                batteryFloorAutoResumePending = false
+                applyUI(on: readSleepDisabled())
+                notify("Battery recovered (\(percent)%). Sleepless turned back on.")
+            }
+            return
+        }
+
         guard onBattery, discharging else { return }
         // Hard battery floor ALWAYS wins, even over a deliberate turn-on: never drain to empty.
-        if percent <= batteryFloorPercent {
-            setDisableSleep(false); userForcedOn = false
+        if isOn && percent <= batteryFloorPercent {
+            let result = setDisableSleep(false)
+            userForcedOn = false
             applyUI(on: readSleepDisabled())
-            notify("Battery low (\(percent)%). Sleepless turned off.")
+            if result == .ok && !isOn {
+                batteryFloorAutoResumePending = true
+                notify("Battery low (\(percent)%). Sleepless turned off.")
+            }
             return
         }
         // Low Power Mode auto-off, UNLESS the user deliberately chose to keep awake this session.
-        if ProcessInfo.processInfo.isLowPowerModeEnabled && !userForcedOn {
+        if isOn && ProcessInfo.processInfo.isLowPowerModeEnabled && !userForcedOn {
             setDisableSleep(false)
             applyUI(on: readSleepDisabled())
             notify("Low Power Mode on. Sleepless turned off.")

@@ -49,7 +49,7 @@
 
 ```sh
 brew install --cask aboudjem/tap/sleepless
-/Applications/Sleepless.app/Contents/Resources/grant.sh   # one-time passwordless grant
+./grant.sh   # run only from a reviewed source checkout
 ```
 
 | 其他方式 | |
