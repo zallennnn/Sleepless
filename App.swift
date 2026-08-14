@@ -6,8 +6,9 @@
 // idle + Apple-menu + lid-close clamshell sleep):
 //   ON : sudo pmset -a disablesleep 1
 //   OFF: sudo pmset -a disablesleep 0
+//   LID: sudo pmset displaysleepnow  (panel off; the Mac remains awake)
 //   READ (no root): pmset -g | grep -i SleepDisabled  (value 1 = ON; 0/absent = OFF)
-// The OFF/ON commands run passwordless via a tightly-scoped /etc/sudoers.d drop-in.
+// These three exact commands run passwordless via a tightly-scoped /etc/sudoers.d drop-in.
 // disablesleep is runtime-only and resets to 0 on reboot, and that reset is a
 // deliberate safety feature; the app does NOT auto re-arm after a reboot.
 //
@@ -37,6 +38,7 @@
 //   File MUST be named App.swift and compiled -parse-as-library so the
 //   @main enum + @MainActor static main() entry is Swift-6 isolation-safe.
 import AppKit
+import IOKit
 import ServiceManagement
 
 // MARK: - Tunables
@@ -142,6 +144,9 @@ private final class CardView: NSView {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var timer: Timer?
+    private var clamshellTimer: Timer?
+    private var lastClamshellClosed: Bool?
+    private var displaySleepGrantFailed = false
     private let onGlyph = makeCupGlyph(.on)
     private let offGlyph = makeCupGlyph(.off)
     private let armedGlyph = makeCupGlyph(.armed)
@@ -189,6 +194,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refresh()   // reflect TRUE system state on launch (never a stale assumption)
         timer = Timer.scheduledTimer(timeInterval: pollInterval, target: self,
                                      selector: #selector(poll), userInfo: nil, repeats: true)
+        // SleepDisabled also bypasses part of macOS's normal lid-close path. Watch the
+        // hardware state directly so the panel is powered down even when another app
+        // (video, audio, Electron, etc.) owns a NoDisplaySleep assertion.
+        lastClamshellClosed = readClamshellClosed()
+        clamshellTimer = Timer.scheduledTimer(timeInterval: 0.5, target: self,
+                                              selector: #selector(checkClamshell), userInfo: nil, repeats: true)
     }
 
     // MARK: - Popover content (native NSSwitch toggle, macOS-aligned)
@@ -417,6 +428,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func poll() { refresh() }
+
+    @objc private func checkClamshell() {
+        guard let closed = readClamshellClosed() else { return }
+        defer { lastClamshellClosed = closed }
+
+        if closed, lastClamshellClosed == false, readSleepDisabled() {
+            let (exit, _, err) = runPrivileged(["-n", "/usr/bin/pmset", "displaysleepnow"])
+            if exit != 0 {
+                displaySleepGrantFailed = true
+                NSLog("Sleepless: could not sleep display on lid close: %@",
+                      err.trimmingCharacters(in: .whitespacesAndNewlines))
+            } else {
+                NSLog("Sleepless: lid closed; display sleep requested successfully")
+            }
+        } else if !closed, lastClamshellClosed == true, displaySleepGrantFailed {
+            displaySleepGrantFailed = false
+            notify("Display-off permission is missing. Re-run ./grant.sh from the Sleepless source folder.")
+        }
+    }
+
+    private func readClamshellClosed() -> Bool? {
+        // Match by service class instead of IORegistry path: the root-domain path differs
+        // across macOS/hardware versions, while the IOPMrootDomain class is the public
+        // stable lookup used by IOKit clients.
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return nil }
+        defer { IOObjectRelease(root) }
+        guard let property = IORegistryEntryCreateCFProperty(
+            root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0
+        )?.takeRetainedValue() else { return nil }
+        return property as? Bool
+    }
 
     // MARK: - Auto-off timer (Feature 1)
     @objc private func autoOffChanged(_ sender: NSSegmentedControl) {

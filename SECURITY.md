@@ -40,10 +40,10 @@ tightly scoped `/etc/sudoers.d` drop-in. `install.sh` writes this (with your use
 substituted for `__USER__`), owned `root:wheel`, mode `0440`:
 
 ```
-<you> ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1
+<you> ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset displaysleepnow
 ```
 
-**This grant lets one user run, as root, exactly two fully-specified commands and nothing
+**This grant lets one user run, as root, exactly three fully-specified commands and nothing
 else.** sudoers matches command arguments *literally* — and this rule contains **no
 wildcards** — so the match is total. From the sudoers manual: *"If a Cmnd has associated
 command line arguments, then the arguments in the Cmnd must match exactly those given by
@@ -66,8 +66,8 @@ Consequences you can rely on:
 
 The grant is passwordless **by design**: any process already running as your user can flip
 the sleep flag silently. We are not pretending the attack surface is zero. But the worst
-case is *"your Mac was kept awake, or allowed to sleep."* It is **not** data exfiltration
-and **not** root code execution — the two pinned arguments to one Apple binary do not
+case is *"your Mac was kept awake, allowed to sleep, or its display was turned off."* It is **not** data exfiltration
+and **not** root code execution — the three pinned command vectors to one Apple binary do not
 provide either.
 
 If that trade is not acceptable to you, build from source and **don't** run `install.sh`;

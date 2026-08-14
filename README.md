@@ -96,10 +96,10 @@ Then click the cup in the menu bar, flip the switch, and close the lid.
 
 ## How it works
 
-Sleepless toggles `pmset disablesleep` (the kernel's `SleepDisabled` flag), reads it back so the menu bar never lies, and reverts it at your battery floor, in Low Power Mode, when the timer ends, or on reboot. A GUI app can't type a password, so the installer adds a scoped sudoers rule for **exactly two commands**:
+Sleepless toggles `pmset disablesleep` (the kernel's `SleepDisabled` flag), reads it back so the menu bar never lies, and reverts it at your battery floor, in Low Power Mode, when the timer ends, or on reboot. When the lid closes, it explicitly sleeps the display while leaving the Mac awake, so another app's display wake lock cannot leave the panel lit. A GUI app can't type a password, so the installer adds a scoped sudoers rule for **exactly three commands**:
 
 ```
-<you> ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1
+<you> ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset displaysleepnow
 ```
 
 - **Can't be widened.** sudoers matches arguments literally, no wildcards.
@@ -138,7 +138,7 @@ It is safe for light unattended work (downloads, syncs, a hotspot). Heavy sustai
 <details>
 <summary><b>Does it need sudo, a kernel extension, or a daemon?</b></summary>
 
-One tightly scoped `sudo` grant (two exact `pmset` commands) so a GUI app can flip the setting without a prompt. No kernel extension, no daemon. The whole app is a single AppKit file.
+One tightly scoped `sudo` grant (three exact `pmset` commands) so a GUI app can flip the setting and turn off the closed display without a prompt. No kernel extension, no daemon. The whole app is a single AppKit file.
 </details>
 
 <details>

@@ -3,7 +3,7 @@
 # sleep without a prompt. Run it explicitly from a source checkout you have reviewed;
 # it is intentionally not shipped inside the writable application bundle.
 #
-# It writes one tightly scoped sudoers drop-in (root:wheel, 0440) permitting exactly two
+# It writes one tightly scoped sudoers drop-in (root:wheel, 0440) permitting exactly three
 # commands and nothing else. See SECURITY.md. Undo with uninstall.sh (or sudo rm the file).
 set -euo pipefail
 
@@ -35,14 +35,14 @@ TEMPLATE="$SCRIPT_DIR/sleepless.sudoers.template"
 if [ -f "$TEMPLATE" ]; then
   GRANT="$(sed "s/__USER__/$USER_NAME/" "$TEMPLATE")"
 else
-  GRANT="$USER_NAME ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1"
+  GRANT="$USER_NAME ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset displaysleepnow"
 fi
 
 echo "Sleepless will install this passwordless grant at $SUDOERS_DST (root:wheel, 0440):"
 echo ""
 echo "    $GRANT"
 echo ""
-echo "It permits ONLY turning lid-close sleep on (1) or off (0). Nothing else."
+echo "It permits ONLY turning lid-close sleep on/off and turning the display off. Nothing else."
 if [ "${1:-}" != "--yes" ] && [ "${1:-}" != "-y" ]; then
   read -r -p "Continue? [y/N] " reply
   case "$reply" in [yY]*) ;; *) echo "Aborted."; exit 1 ;; esac
@@ -55,7 +55,7 @@ sudo /bin/bash -c '
   user="$1"; dst="$2"
   tmp="$(mktemp /etc/sudoers.d/.sleepless.XXXXXX)"
   trap '\''rm -f "$tmp"'\'' EXIT
-  printf "%s ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1\n" "$user" > "$tmp"
+  printf "%s ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset displaysleepnow\n" "$user" > "$tmp"
   chown root:wheel "$tmp"
   chmod 0440 "$tmp"
   /usr/sbin/visudo -cf "$tmp" >/dev/null
