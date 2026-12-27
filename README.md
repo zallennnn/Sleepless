@@ -55,7 +55,7 @@ cd Sleepless && ./install.sh   # review the source first; asks before any privil
 | **Download** | Grab the [latest release](https://github.com/Aboudjem/Sleepless/releases/latest), unzip to `/Applications`, then approve it in **System Settings → Privacy & Security → Open Anyway** (it is ad-hoc signed). |
 | **Build from source** | `git clone https://github.com/Aboudjem/Sleepless.git && cd Sleepless && ./install.sh` (no Gatekeeper prompt). |
 
-Then click the cup in the menu bar, flip the switch, and close the lid.
+Open Sleepless when you want to change settings; while it is open, click the cup in the menu bar, flip the switch, and close the lid. The cup stays hidden while Sleepless is in the background.
 
 ## Features
 
@@ -67,7 +67,7 @@ Then click the cup in the menu bar, flip the switch, and close the lid.
 | 🪫 | **Low Power Mode** | Steps aside when LPM is on, on battery. |
 | 🖥️ | **No dongle** | Lid closed, on battery. No monitor, no HDMI plug. |
 | 🚀 | **Launch at login** | Optional, off by default, always starts idle. |
-| 🪶 | **Tiny + native** | One AppKit file. No Dock icon, daemon, or kext. |
+| 🪶 | **Tiny + native** | One AppKit file. No daemon or kext; the menu-bar control appears only while the app is open. |
 
 **Menu-bar glyph:** empty cup = off · full cup = awake · full cup + dot = awake on battery (auto-off live).
 

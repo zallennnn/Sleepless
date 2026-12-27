@@ -12,7 +12,7 @@
 // disablesleep is runtime-only and resets to 0 on reboot, and that reset is a
 // deliberate safety feature; the app does NOT auto re-arm after a reboot.
 //
-// UI: clicking the menu-bar coffee cup opens a small native popover with an NSSwitch
+// UI: when the app is open, clicking the menu-bar coffee cup opens a small native popover with an NSSwitch
 // toggle (the System-Settings control), a state caption, an auto-off timer, the
 // battery-floor slider, a Launch-at-login switch, and Quit. The menu-bar glyph also
 // shows state at a glance.
@@ -142,7 +142,7 @@ private final class CardView: NSView {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem!
+    private var statusItem: NSStatusItem?
     private var timer: Timer?
     private var clamshellTimer: Timer?
     private var lastClamshellClosed: Bool?
@@ -165,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var clickMonitor: Any?
     private var batteryFloorPercent = floorDefault
     private var isOn = false
+    private var wantAwake = true   // desired state: always on unless the user turns it off by hand (resets to on at launch)
     private var userForcedOn = false   // user deliberately turned it on; honor over the Low Power Mode auto-off (the hard battery floor still wins)
     private var batteryFloorAutoResumePending = false // only a battery-floor cutoff may turn Sleepless back on automatically
 
@@ -178,20 +179,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popoverHeight: CGFloat = 432
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Run without a Dock icon. Reopening the app still exposes its menu-bar control
+        // temporarily; resigning active hides that control while the process keeps running.
         NSApp.setActivationPolicy(.accessory)
         batteryFloorPercent = min(max((UserDefaults.standard.object(forKey: floorKey) as? Int) ?? floorDefault, floorMin), floorMax)
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let button = statusItem.button {
-            button.image = offGlyph
-            button.action = #selector(statusClicked)
-            button.target = self
-        }
         popover.behavior = .applicationDefined   // app-managed dismissal (no transient close/reopen flicker)
         popover.animates = true
         popover.contentSize = NSSize(width: popoverWidth, height: popoverHeight)
         popover.contentViewController = makeContentController()
 
         refresh()   // reflect TRUE system state on launch (never a stale assumption)
+        enforceSafetyNets()   // then arm immediately: always-on is the default
         timer = Timer.scheduledTimer(timeInterval: pollInterval, target: self,
                                      selector: #selector(poll), userInfo: nil, repeats: true)
         // SleepDisabled also bypasses part of macOS's normal lid-close path. Watch the
@@ -200,6 +198,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastClamshellClosed = readClamshellClosed()
         clamshellTimer = Timer.scheduledTimer(timeInterval: 0.5, target: self,
                                               selector: #selector(checkClamshell), userInfo: nil, repeats: true)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        showStatusItem()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        hideStatusItem()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showStatusItem()
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
+    private func showStatusItem() {
+        guard statusItem == nil else { return }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.image = isOn ? onGlyph : offGlyph
+            button.action = #selector(statusClicked)
+            button.target = self
+        }
+        statusItem = item
+    }
+
+    private func hideStatusItem() {
+        closePopover()
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
     }
 
     // MARK: - Popover content (native NSSwitch toggle, macOS-aligned)
@@ -350,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func openPopover() {
         refresh()                              // sync switch/caption to TRUE state before showing
         loginSwitch?.state = loginItemEnabled() ? .on : .off
-        guard let button = statusItem.button else { return }
+        guard let button = statusItem?.button else { return }
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -386,6 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Any manual choice supersedes a pending automatic recovery. If the user turns it ON
         // while still below the floor, the safety check below will immediately arm it again.
         batteryFloorAutoResumePending = false
+        wantAwake = wantOn
         let result = setDisableSleep(wantOn)
         // Only a genuinely missing grant warrants setup instructions. The GUI never launches
         // permission-installation code itself.
@@ -417,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // shape) changes, so the change is noticeable. Opacity-only: no layer geometry is
     // mutated, so it can't shift the status item on any macOS version.
     private func pulseStatusItem() {
-        guard let b = statusItem.button else { return }
+        guard let b = statusItem?.button else { return }
         b.wantsLayer = true
         let pulse = CABasicAnimation(keyPath: "opacity")
         pulse.fromValue = 0.3
@@ -495,6 +527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func keepAwakeTimerFired() {
         batteryFloorAutoResumePending = false
+        wantAwake = false
         setDisableSleep(false)
         cancelKeepAwakeTimer()
         autoOffMinutes = 0
@@ -551,7 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let (onBattery, discharging, _) = batteryStatus()
             armed = onBattery && discharging
         }
-        if let button = statusItem.button {
+        if let button = statusItem?.button {
             let newImage = on ? (armed ? armedGlyph : onGlyph) : offGlyph
             if button.image !== newImage {   // state (cup shape) changed -> swap + pulse
                 button.image = newImage
@@ -644,39 +677,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Battery + Low-Power-Mode safety nets — Feature 3
     private func enforceSafetyNets() {
         let (onBattery, discharging, percent) = batteryStatus()
+        let belowFloor = onBattery && discharging && percent <= batteryFloorPercent
 
-        // Only a previous battery-floor cutoff can arm automatic recovery. Resume once the
-        // charge is strictly above the configured floor, including while charging on AC.
-        // If Low Power Mode is active while discharging, wait so the two safety nets cannot
-        // repeatedly toggle Sleepless on and off on successive polls.
-        if batteryFloorAutoResumePending,
-           percent > batteryFloorPercent,
-           !(onBattery && discharging && ProcessInfo.processInfo.isLowPowerModeEnabled) {
-            if setDisableSleep(true) == .ok {
-                batteryFloorAutoResumePending = false
-                applyUI(on: readSleepDisabled())
-                notify("Battery recovered (\(percent)%). Sleepless turned back on.")
-            }
-            return
-        }
-
-        guard onBattery, discharging else { return }
-        // Hard battery floor ALWAYS wins, even over a deliberate turn-on: never drain to empty.
-        if isOn && percent <= batteryFloorPercent {
+        // Hard battery floor: below it on battery, let the Mac sleep normally (lid close sleeps).
+        if isOn && belowFloor {
             let result = setDisableSleep(false)
             userForcedOn = false
             applyUI(on: readSleepDisabled())
-            if result == .ok && !isOn {
-                batteryFloorAutoResumePending = true
-                notify("Battery low (\(percent)%). Sleepless turned off.")
-            }
+            if result == .ok && !isOn { batteryFloorAutoResumePending = true; notify("Battery low (\(percent)%). Sleepless turned off.") }
             return
         }
-        // Low Power Mode auto-off, UNLESS the user deliberately chose to keep awake this session.
-        if isOn && ProcessInfo.processInfo.isLowPowerModeEnabled && !userForcedOn {
-            setDisableSleep(false)
-            applyUI(on: readSleepDisabled())
-            notify("Low Power Mode on. Sleepless turned off.")
+        // Always-on: if it should be on and nothing below the floor is stopping it, (re)arm it.
+        // This covers launch, reboot, and anything else that flipped SleepDisabled back to 0.
+        // Low Power Mode is deliberately ignored.
+        if wantAwake && !isOn && !belowFloor {
+            if setDisableSleep(true) == .ok {
+                applyUI(on: readSleepDisabled())
+                if batteryFloorAutoResumePending {
+                    notify("Battery recovered (\(percent)%). Sleepless turned back on.")
+                }
+                batteryFloorAutoResumePending = false
+            }
         }
     }
 

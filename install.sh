@@ -39,6 +39,6 @@ echo "==> Installing passwordless grant (you'll be asked for your password once)
 open "$APP"
 
 echo ""
-echo "✅ Installed. The coffee cup is in your menu bar — click it to toggle."
+echo "✅ Installed. Open Sleepless when you want to change settings; its coffee cup appears in the menu bar while open."
 echo "   Turn ON, close the lid: your Mac stays awake on battery (auto-off at the floor you set)."
 echo "   To remove everything (including the grant): ./uninstall.sh"
